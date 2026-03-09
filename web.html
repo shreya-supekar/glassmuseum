@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Trippy Glass Museum: Cinematic Edition</title>
+    <!-- A-Frame VR Framework -->
+    <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+    
+    <script>
+        // ============================================================
+        // SPATIAL AUDIO SYSTEM
+        // ============================================================
+        let audioCtx;
+        const initAudio = () => {
+            if (audioCtx) return;
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            
+            // Atmospheric Drone
+            const masterBus = audioCtx.createGain();
+            masterBus.gain.value = 0.1;
+            masterBus.connect(audioCtx.destination);
+
+            const oscs = [40, 60, 80];
+            oscs.forEach(f => {
+                const o = audioCtx.createOscillator();
+                const g = audioCtx.createGain();
+                o.type = 'sine';
+                o.frequency.value = f;
+                g.gain.value = 0.05;
+                o.connect(g);
+                g.connect(masterBus);
+                o.start();
+            });
+        };
+
+        const playInteractionSound = (pos) => {
+            if (!audioCtx) return;
+            const panner = audioCtx.createPanner();
+            panner.positionX.value = pos.x;
+            panner.positionY.value = pos.y;
+            panner.positionZ.value = pos.z;
+            
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880 + Math.random() * 440, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(110, audioCtx.currentTime + 1);
+            
+            gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 1);
+            
+            osc.connect(gain);
+            gain.connect(panner);
+            panner.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 1);
+        };
+
+        window.addEventListener('mousedown', initAudio, {once: true});
+        window.addEventListener('touchstart', initAudio, {once: true});
+
+        // ============================================================
+        // CUSTOM PHYSICAL GLASS COMPONENT
+        // ============================================================
+        AFRAME.registerComponent('pbr-glass', {
+            schema: {
+                color: {type: 'color', default: '#ffffff'},
+                transmission: {type: 'number', default: 0.95},
+                roughness: {type: 'number', default: 0.05},
+                metalness: {type: 'number', default: 0.1},
+                thickness: {type: 'number', default: 2.0},
+                emissive: {type: 'color', default: '#000000'},
+                emissiveIntensity: {type: 'number', default: 0}
+            },
+            init: function () {
+                this.applyMaterial = this.applyMaterial.bind(this);
+                this.el.addEventListener('object3dset', this.applyMaterial);
+            },
+            applyMaterial: function () {
+                const mesh = this.el.getObject3D('mesh');
+                if (!mesh) return;
+                mesh.traverse(node => {
+                    if (node.isMesh) {
+                        node.material = new THREE.MeshPhysicalMaterial({
+                            color: new THREE.Color(this.data.color),
+                            transmission: this.data.transmission,
+                            roughness: this.data.roughness,
+                            metalness: this.data.metalness,
+                            thickness: this.data.thickness,
+                            emissive: new THREE.Color(this.data.emissive),
+                            emissiveIntensity: this.data.emissiveIntensity,
+                            transparent: true,
+                            ior: 1.5,
+                            envMapIntensity: 1.5,
+                            side: THREE.DoubleSide
+                        });
+                        node.castShadow = true;
+                        node.receiveShadow = true;
+                    }
+                });
+            },
+            update: function() {
+                const mesh = this.el.getObject3D('mesh');
+                if (mesh) {
+                    mesh.traverse(node => {
+                        if (node.isMesh && node.material.isMeshPhysicalMaterial) {
+                            node.material.emissive.set(this.data.emissive);
+                            node.material.emissiveIntensity = this.data.emissiveIntensity;
+                        }
+                    });
+                }
+            }
+        });
+
+        // ============================================================
+        // INTERACTIVE COMPONENT
+        // ============================================================
+        AFRAME.registerComponent('glass-interaction', {
+            init: function () {
+                const el = this.el;
+                const colors = ['#00FFFF', '#FF00FF', '#7000FF', '#39FF14'];
+                let idx = 0;
+
+                el.addEventListener('click', () => {
+                    idx = (idx + 1) % colors.length;
+                    const nextColor = colors[idx];
+                    
+                    // Emissive Pulse
+                    el.setAttribute('animation__glow', {
+                        property: 'pbr-glass.emissiveIntensity',
+                        from: 5, to: 0.2, dur: 1000, easing: 'easeOutQuad'
+                    });
+                    
+                    el.setAttribute('animation__color', {
+                        property: 'pbr-glass.emissive',
+                        to: nextColor, dur: 800
+                    });
+
+                    // Scale Pop
+                    const currentScale = el.getAttribute('scale');
+                    el.setAttribute('animation__scale', {
+                        property: 'scale',
+                        from: `${currentScale.x * 1.3} ${currentScale.y * 1.3} ${currentScale.z * 1.3}`,
+                        to: `${currentScale.x} ${currentScale.y} ${currentScale.z}`,
+                        dur: 500, easing: 'easeOutElastic'
+                    });
+
+                    // Spatial Audio
+                    const worldPos = new THREE.Vector3();
+                    el.object3D.getWorldPosition(worldPos);
+                    playInteractionSound(worldPos);
+                });
+            }
+        });
+
+        // ============================================================
+        // TELEPORT COMPONENT
+        // ============================================================
+        AFRAME.registerComponent('teleport-to', {
+            init: function() {
+                this.el.addEventListener('click', () => {
+                    const rig = document.querySelector('#cameraRig');
+                    const pos = this.el.getAttribute('position');
+                    rig.setAttribute('animation', {
+                        property: 'position',
+                        to: `${pos.x} 0 ${pos.z}`,
+                        dur: 600,
+                        easing: 'easeInOutQuad'
+                    });
+                });
+            }
+        });
+    </script>
+</head>
+<body>
+    <!-- 
+        SCENE: Optimized for Quest 3S 
+        - physicallyCorrectLights enabled for high-fidelity lighting
+        - PCFSoft shadows for cinematic softness
+        - Exponential fog for volumetric depth
+    -->
+    <a-scene 
+        renderer="colorManagement: true; physicallyCorrectLights: true; antialias: true; shadowMapType: PCFSoftShadowMap;"
+        shadow="type: pcfsoft; autoUpdate: true"
+        fog="type: exponential; color: #0a0a1a; density: 0.04"
+        background="color: #050510">
+
+        <!-- ASSETS -->
+        <a-assets>
+            <a-mixin id="glass-mat" pbr-glass="color: #ffffff; transmission: 0.95; roughness: 0.05; metalness: 0.2"></a-mixin>
+            <a-mixin id="interact" glass-interaction class="interactable"></a-mixin>
+            <a-mixin id="teleport-pad" geometry="primitive: cylinder; radius: 1; height: 0.05" pbr-glass="color: #00ffff; emissive: #00ffff; emissiveIntensity: 0.5; transmission: 0.2" teleport-to class="interactable"></a-mixin>
+        </a-assets>
+
+        <!-- LIGHTING RIG -->
+        <a-entity position="0 20 10">
+            <a-light type="directional" intensity="2" color="#ffffff" castShadow="true" shadow-camera-left="-20" shadow-camera-right="20" shadow-camera-top="20" shadow-camera-bottom="-20" shadow-mapSize="2048"></a-light>
+        </a-entity>
+        
+        <a-light type="ambient" intensity="0.4" color="#2b2b4d"></a-light>
+        
+        <!-- Cinematic Accent Lights -->
+        <a-entity position="-10 5 -5" animation="property: position; to: -10 8 -5; dir: alternate; dur: 5000; loop: true; easing: easeInOutSine">
+            <a-light type="point" color="#00ffff" intensity="15" distance="25"></a-light>
+        </a-entity>
+        <a-entity position="10 5 -5" animation="property: position; to: 10 2 -5; dir: alternate; dur: 4000; loop: true; easing: easeInOutSine">
+            <a-light type="point" color="#ff00ff" intensity="15" distance="25"></a-light>
+        </a-entity>
+        <a-light type="point" position="0 15 0" color="#ffea00" intensity="10" distance="30"></a-light>
+
+        <!-- CAMERA RIG -->
+        <a-entity id="cameraRig" position="0 0 12">
+            <a-camera id="playerCamera" look-controls wasd-controls="acceleration: 20">
+                <a-entity cursor="rayOrigin: mouse" raycaster="objects: .interactable"></a-entity>
+            </a-camera>
+            
+            <!-- CONTROLLERS / HANDS -->
+            <a-entity laser-controls="hand: left" raycaster="objects: .interactable; far: 20"></a-entity>
+            <a-entity laser-controls="hand: right" raycaster="objects: .interactable; far: 20"></a-entity>
+            <a-entity hand-tracking-controls="hand: left"></a-entity>
+            <a-entity hand-tracking-controls="hand: right"></a-entity>
+        </a-entity>
+
+        <!-- ARCHITECTURE: THE HALL -->
+        <a-entity id="museum-structure">
+            <!-- Glass Floor -->
+            <a-circle radius="25" rotation="-90 0 0" pbr-glass="color: #111122; roughness: 0.15; transmission: 0.3; thickness: 5" shadow="receive: true"></a-circle>
+            
+            <!-- Central Platform -->
+            <a-cylinder radius="6" height="0.4" position="0 0.2 0" pbr-glass="color: #000; emissive: #1a1a3a; emissiveIntensity: 0.2; transmission: 0.8"></a-cylinder>
+
+            <!-- Pillar Ring -->
+            <a-entity id="pillars">
+                <!-- Looping logic via repeated entities -->
+                <a-entity rotation="0 0 0">
+                    <a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat" pbr-glass="emissive: #00ffff; emissiveIntensity: 0.1"></a-cylinder>
+                </a-entity>
+                <a-entity rotation="0 45 0"><a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat"></a-cylinder></a-entity>
+                <a-entity rotation="0 90 0"><a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat" pbr-glass="emissive: #ff00ff; emissiveIntensity: 0.1"></a-cylinder></a-entity>
+                <a-entity rotation="0 135 0"><a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat"></a-cylinder></a-entity>
+                <a-entity rotation="0 180 0"><a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat" pbr-glass="emissive: #00ffff; emissiveIntensity: 0.1"></a-cylinder></a-entity>
+                <a-entity rotation="0 225 0"><a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat"></a-cylinder></a-entity>
+                <a-entity rotation="0 270 0"><a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat" pbr-glass="emissive: #ff00ff; emissiveIntensity: 0.1"></a-cylinder></a-entity>
+                <a-entity rotation="0 315 0"><a-cylinder position="18 7.5 0" radius="0.5" height="15" mixin="glass-mat"></a-cylinder></a-entity>
+            </a-entity>
+
+            <!-- Ceiling Structure (Glass Ribs) -->
+            <a-entity position="0 15 0">
+                <a-torus radius="18" radius-tubular="0.2" rotation="90 0 0" mixin="glass-mat"></a-torus>
+                <a-torus radius="12" radius-tubular="0.15" rotation="90 0 0" mixin="glass-mat"></a-torus>
+                <a-torus radius="6" radius-tubular="0.1" rotation="90 0 0" mixin="glass-mat"></a-torus>
+            </a-entity>
+
+            <!-- Teleport Pads -->
+            <a-entity mixin="teleport-pad" position="0 0.45 0"></a-entity>
+            <a-entity mixin="teleport-pad" position="12 0.05 0"></a-entity>
+            <a-entity mixin="teleport-pad" position="-12 0.05 0"></a-entity>
+            <a-entity mixin="teleport-pad" position="0 0.05 12"></a-entity>
+            <a-entity mixin="teleport-pad" position="0 0.05 -12"></a-entity>
+        </a-entity>
+
+        <!-- THE SCULPTURES -->
+        
+        <!-- Central Master Cluster -->
+        <a-entity id="center-sculpture" position="0 4 0" animation="property: rotation; to: 0 360 0; dur: 30000; easing: linear; loop: true">
+            <!-- Nested Crystalline Sphere -->
+            <a-sphere radius="1.5" mixin="glass-mat interact" pbr-glass="color: #ffffff; transmission: 1.0; emissiveIntensity: 0.1; thickness: 3"></a-sphere>
+            
+            <!-- Interlocking Torus Rings -->
+            <a-entity animation="property: rotation; to: 360 0 360; dur: 15000; easing: linear; loop: true">
+                <a-torus radius="2.5" radius-tubular="0.1" mixin="glass-mat interact" pbr-glass="color: #00ffff; emissive: #00ffff; emissiveIntensity: 0.3"></a-torus>
+            </a-entity>
+            <a-entity animation="property: rotation; to: 0 360 -360; dur: 12000; easing: linear; loop: true">
+                <a-torus radius="2.2" radius-tubular="0.1" mixin="glass-mat interact" pbr-glass="color: #ff00ff; emissive: #ff00ff; emissiveIntensity: 0.3"></a-torus>
+            </a-entity>
+            
+            <!-- Radial Crystals -->
+            <a-entity id="sub-crystals">
+                <a-box position="3 0 0" scale="0.5 2 0.5" mixin="glass-mat interact"></a-box>
+                <a-box position="-3 0 0" scale="0.5 2 0.5" mixin="glass-mat interact"></a-box>
+                <a-box position="0 0 3" scale="0.5 2 0.5" mixin="glass-mat interact"></a-box>
+                <a-box position="0 0 -3" scale="0.5 2 0.5" mixin="glass-mat interact"></a-box>
+            </a-entity>
+        </a-entity>
+
+        <!-- Secondary Counter-Rotating Cluster -->
+        <a-entity position="10 3 -8" animation="property: rotation; to: 0 -360 0; dur: 20000; easing: linear; loop: true">
+            <a-octahedron radius="1.2" mixin="glass-mat interact" pbr-glass="color: #39FF14; emissive: #39FF14; emissiveIntensity: 0.2"></a-octahedron>
+            <a-entity position="0 2 0" animation="property: position; to: 0 1.5 0; dir: alternate; dur: 3000; loop: true; easing: easeInOutSine">
+                <a-icosahedron radius="0.5" mixin="glass-mat interact" pbr-glass="color: #7000FF; emissive: #7000FF; emissiveIntensity: 0.5"></a-icosahedron>
+            </a-entity>
+        </a-entity>
+
+        <!-- ATMOSPHERE: DUST/SPARKS -->
+        <a-entity position="0 5 0">
+            <!-- Simple particle simulation using many small spheres -->
+            <a-sphere position="2 1 3" radius="0.02" pbr-glass="emissive: #fff; emissiveIntensity: 2" animation="property: position; to: 2.2 1.5 3.2; dir: alternate; dur: 4000; loop: true"></a-sphere>
+            <a-sphere position="-4 3 1" radius="0.02" pbr-glass="emissive: #fff; emissiveIntensity: 2" animation="property: position; to: -3.8 3.5 1.2; dir: alternate; dur: 5500; loop: true"></a-sphere>
+            <a-sphere position="1 6 -4" radius="0.02" pbr-glass="emissive: #fff; emissiveIntensity: 2" animation="property: position; to: 1.2 6.5 -4.2; dir: alternate; dur: 6000; loop: true"></a-sphere>
+            <a-sphere position="-5 2 -6" radius="0.02" pbr-glass="emissive: #fff; emissiveIntensity: 2" animation="property: position; to: -4.8 2.5 -5.8; dir: alternate; dur: 4500; loop: true"></a-sphere>
+        </a-entity>
+
+    </a-scene>
+</body>
+</html>
